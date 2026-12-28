@@ -4,6 +4,7 @@ import http from 'node:http';
 import type { WebhookEvent } from './types/webhook.js';
 import { sendAlert } from './services/alertClient.js';
 import { verifySignature } from './utils/signature.js';
+import { isDuplicateEvent, markEventAsProcessed } from './utils/idempotency.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -51,7 +52,18 @@ const server = http.createServer((req, res) => {
         sendJson(res, 400, { error: 'Invalid JSON' });
         return;
       }
+      
+      if (!event.eventId) {
+        sendJson(res, 400, { error: 'Missing eventId' });
+        return;
+    }
 
+      if (isDuplicateEvent(event.eventId)) {
+        console.log(`[server] Duplicate event ignored: ${event.eventId}`);
+        sendJson(res, 200, { received: true, duplicate: true });
+        return;
+    }
+      
       console.log(`[server] Received event: ${event.eventType} (${event.eventId})`);
 
       // 5. 付款失敗時觸發外部警報
@@ -60,6 +72,8 @@ const server = http.createServer((req, res) => {
         const isSent = await sendAlert(message);
         console.log(`[server] Alert sent result: ${isSent}`);
       }
+      // 處理完成後再記錄起來，避免中途當掉卻被誤標為已處理
+      markEventAsProcessed(event.eventId);
 
       sendJson(res, 200, { received: true });
     });
